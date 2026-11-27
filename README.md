@@ -118,5 +118,37 @@ override to components that use partials and fall back to `parent::get()` / `par
 ## Workaround until a fix is released
 
 Re-bind `DataStore` after `PartialsServiceProvider::register()` (for example in an `app->booting()` callback) with a
-subclass of `DataStoreOverride` that calls `parent` only for `PowerComponents\LivewirePowerGrid\PowerGridComponent`
-instances and `Livewire\Mechanisms\DataStore` for everything else.
+subclass of `DataStoreOverride` that implements the suggested fix: reads and writes go through
+`Livewire\Mechanisms\DataStore`, and `skipRender` is the native value OR `parent::get()`. This keeps partial rendering
+working in any component that uses partials and also restores `#[Renderless]`, which relies on the same flag.
+
+```php
+use Livewire\Mechanisms\DataStore;
+use PowerComponents\Partials\DataStoreOverride;
+
+class NativeSkipRenderDataStore extends DataStoreOverride
+{
+    public function get($instance, $key, $default = null): mixed
+    {
+        $native = DataStore::get($instance, $key, $default);
+
+        if ($key !== 'skipRender') {
+            return $native;
+        }
+
+        return (bool) $native || (bool) parent::get($instance, $key, $default);
+    }
+
+    public function set($instance, $key, $value): void
+    {
+        DataStore::set($instance, $key, $value);
+    }
+}
+
+// In a service provider's register():
+$this->app->booting(function () {
+    if (config('powergrid-partials.enabled')) {
+        $this->app->singleton(DataStore::class, NativeSkipRenderDataStore::class);
+    }
+});
+```
