@@ -99,7 +99,7 @@ public function get($instance, $key, $default = null): mixed
         $hook = app(PartialsHook::class);
         $hook->setComponent($instance);
 
-        return (bool) $native || $hook->shouldSkipRender();
+        return $native ?: $hook->shouldSkipRender(); // keep the native value: it may be the HTML passed to skipRender($html), e.g. lazy placeholders
     } catch (\Throwable) {
         return $native;
     }
@@ -119,7 +119,7 @@ override to components that use partials and fall back to `parent::get()` / `par
 
 Re-bind `DataStore` after `PartialsServiceProvider::register()` (for example in an `app->booting()` callback) with a
 subclass of `DataStoreOverride` that implements the suggested fix: reads and writes go through
-`Livewire\Mechanisms\DataStore`, and `skipRender` is the native value OR `parent::get()`. This keeps partial rendering
+`Livewire\Mechanisms\DataStore`, and `skipRender` is the native value when set (it may be the HTML passed to `skipRender($html)`, used by lazy placeholders — never cast it to bool), otherwise `parent::get()`. This keeps partial rendering
 working in any component that uses partials and also restores `#[Renderless]`, which relies on the same flag.
 
 ```php
@@ -136,7 +136,7 @@ class NativeSkipRenderDataStore extends DataStoreOverride
             return $native;
         }
 
-        return (bool) $native || (bool) parent::get($instance, $key, $default);
+        return $native ?: parent::get($instance, $key, $default); // never cast: skipRender($html) stores the placeholder HTML
     }
 
     public function set($instance, $key, $value): void
