@@ -1,0 +1,114 @@
+# partials vs `skipRender()` — minimal reproduction
+
+Installing `power-components/livewire-powergrid` 7 (which pulls `power-components/partials`) breaks
+`$this->skipRender()` in **every** Livewire component of the application, including components that have
+nothing to do with PowerGrid.
+
+This app has no PowerGrid table at all. It is a fresh Laravel app with Livewire 4 and PowerGrid 7 installed,
+and two tiny Livewire components on one page.
+
+| Package | Version |
+|---|---|
+| laravel/framework | 13.44.1 |
+| livewire/livewire | 4.4.10 |
+| power-components/livewire-powergrid | 7.0.2 |
+| power-components/partials | 0.2.0 |
+
+## Run it
+
+```bash
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate
+php artisan serve        # or serve the folder with Laravel Herd / Valet
+```
+
+Open the home page.
+
+### 1. Render counter (`app/Livewire/RenderCounter.php`)
+
+The button calls `ping()`, whose only line is `$this->skipRender()`.
+
+- **Expected (native Livewire):** "Renders: 1" never changes.
+- **Actual with partials:** the number goes up on every click (1 → 2 → 3 → 4).
+
+### 2. One-time draft confirmation (`app/Livewire/DraftConfirmation.php`)
+
+`confirm()` deletes a one-time draft from the session and calls `$this->skipRender()`, because the screen is done.
+`render()` cannot run again after that (the draft is gone), so it aborts with 410.
+
+- **Expected (native Livewire):** "Confirmed. The component was not rendered again. ✓"
+- **Actual with partials:** Livewire renders the component again, the draft is missing and the request fails with
+  **HTTP 410** (Livewire's error modal opens).
+
+### Compare with native behaviour
+
+Add `POWERGRID_PARTIALS_ENABLED=false` to `.env` and reload: the counter stays at 1 and the confirmation works.
+The banner at the top of the page shows which mode is active.
+
+## Automated reproduction
+
+```bash
+php artisan test --filter=SkipRenderTest                                # 2 failed (partials enabled, the default)
+POWERGRID_PARTIALS_ENABLED=false php artisan test --filter=SkipRenderTest  # 2 passed
+```
+
+Output with partials enabled:
+
+```
+SkipRenderTest::test_skip_render_prevents_a_re_render
+  The component re-rendered after skipRender().
+SkipRenderTest::test_confirming_a_one_time_draft_does_not_render_again
+  Expected response status code [200] but received 410.
+```
+
+## Cause
+
+`PartialsServiceProvider::register()` binds `Livewire\Mechanisms\DataStore` to
+`PowerComponents\Partials\DataStoreOverride` for the whole application. During any Livewire request the override:
+
+- drops every write of `skipRender` (`set()` returns early), and
+- answers every read of `skipRender` with `PartialsHook::shouldSkipRender()`, which returns `false` when the
+  component has no partial fragments.
+
+So a component that asked not to be rendered is rendered anyway.
+
+## Suggested fix
+
+Keep the native value and only let partials *add* a skip when it has fragments to send:
+
+```php
+public function get($instance, $key, $default = null): mixed
+{
+    $native = parent::get($instance, $key, $default);
+
+    if ($key !== 'skipRender' || ! Livewire::isLivewireRequest()) {
+        return $native;
+    }
+
+    try {
+        $hook = app(PartialsHook::class);
+        $hook->setComponent($instance);
+
+        return (bool) $native || $hook->shouldSkipRender();
+    } catch (\Throwable) {
+        return $native;
+    }
+}
+
+public function set($instance, $key, $value)
+{
+    parent::set($instance, $key, $value); // do not drop native writes
+}
+```
+
+`PartialsHook::hydrate()` already unsets `skipRender` at the start of each request, so writing it through does not
+leak between requests. If dropping the write is needed for some PowerGrid flow, an alternative is to scope the
+override to components that use partials and fall back to `parent::get()` / `parent::set()` for everything else.
+
+## Workaround until a fix is released
+
+Re-bind `DataStore` after `PartialsServiceProvider::register()` (for example in an `app->booting()` callback) with a
+subclass of `DataStoreOverride` that calls `parent` only for `PowerComponents\LivewirePowerGrid\PowerGridComponent`
+instances and `Livewire\Mechanisms\DataStore` for everything else.
