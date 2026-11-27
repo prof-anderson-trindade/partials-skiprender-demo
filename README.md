@@ -5,7 +5,15 @@ Installing `power-components/livewire-powergrid` 7 (which pulls `power-component
 nothing to do with PowerGrid.
 
 This app has no PowerGrid table at all. It is a fresh Laravel app with Livewire 4 and PowerGrid 7 installed,
-and two tiny Livewire components on one page.
+and two tiny Livewire components on one page. Neither component uses partials.
+
+The partials README says that with `POWERGRID_PARTIALS_ENABLED=false` "Livewire behaves exactly as usual". The
+expectation here is the same for components that do not use partials while the package is enabled.
+
+Checked against the `1.x` branch as of 2026-11-27: `src/DataStoreOverride.php` is unchanged since v0.2.0.
+
+The partials JavaScript import is intentionally not set up: the extra render happens on the server, before any
+JavaScript runs, as the PHPUnit test below shows.
 
 | Package | Version |
 |---|---|
